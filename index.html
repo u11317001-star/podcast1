@@ -1,0 +1,284 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <title>Podcast Waveform Player</title>
+    <style>
+        :root {
+            --neon-green: #39ff14;
+            --bg-black: #050505;
+            --ui-panel: rgba(20, 20, 20, 0.85);
+        }
+
+        body, html {
+            margin: 0; padding: 0;
+            background-color: var(--bg-black);
+            color: white;
+            font-family: 'Segoe UI', Arial, sans-serif;
+            height: 100vh;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            overflow: hidden;
+        }
+
+        /* 巨大的背景波形畫布 */
+        #waveformCanvas {
+            position: absolute;
+            top: 0; left: 0;
+            width: 100%; height: 100%;
+            z-index: 1;
+        }
+
+        /* 播放器主面板 */
+        .player-container {
+            position: relative;
+            z-index: 10;
+            background: var(--ui-panel);
+            padding: 40px;
+            border-radius: 25px;
+            width: 500px;
+            backdrop-filter: blur(12px);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            box-shadow: 0 0 40px rgba(0,0,0,0.8);
+            text-align: center;
+        }
+
+        /* 進度條與時間顯示 */
+        .progress-wrapper { margin-bottom: 25px; }
+        .time-labels {
+            display: flex;
+            justify-content: space-between;
+            font-family: 'Courier New', monospace;
+            font-size: 16px;
+            color: var(--neon-green);
+            margin-top: 8px;
+        }
+
+        input[type="range"] {
+            -webkit-appearance: none;
+            width: 100%;
+            height: 8px;
+            border-radius: 4px;
+            background: #333;
+            accent-color: var(--neon-green);
+            cursor: pointer;
+        }
+
+        /* 按鈕樣式 */
+        .btn-row {
+            display: flex;
+            justify-content: space-around;
+            align-items: center;
+            margin-bottom: 30px;
+        }
+
+        button {
+            background: transparent;
+            border: 2px solid var(--neon-green);
+            color: var(--neon-green);
+            padding: 12px 20px;
+            border-radius: 10px;
+            font-weight: bold;
+            cursor: pointer;
+            transition: 0.2s;
+        }
+
+        button:hover {
+            background: var(--neon-green);
+            color: black;
+            box-shadow: 0 0 15px var(--neon-green);
+        }
+
+        /* 速度與音量控制 */
+        .control-grid {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 20px;
+            text-align: left;
+        }
+
+        .label-style {
+            font-size: 11px;
+            color: #888;
+            letter-spacing: 1px;
+            margin-bottom: 8px;
+            display: block;
+        }
+
+        .value-text { color: white; float: right; }
+    </style>
+</head>
+<body>
+
+    <canvas id="waveformCanvas"></canvas>
+
+    <div class="player-container">
+        <h2 style="margin-top: 0;">PODCAST CHANNEL</h2>
+        <p style="color: #666; font-size: 13px;">File: sound/podcast.mp3</p>
+
+        <div class="progress-wrapper">
+            <input type="range" id="seek" value="0" min="0" step="0.1">
+            <div class="time-labels">
+                <span id="currentTime">00:00</span>
+                <span id="duration">00:00</span>
+            </div>
+        </div>
+
+        <div class="btn-row">
+            <button id="btnBack">⏪ 倒轉 (Left)</button>
+            <button id="btnPlay" style="font-size: 22px; width: 130px;">播放 ▶</button>
+            <button id="btnNext">快轉 ⏩ (Right)</button>
+        </div>
+
+        <div class="control-grid">
+            <div>
+                <label class="label-style">音量 VOLUME <span id="volTxt" class="value-text">70%</span></label>
+                <input type="range" id="vol" min="0" max="1" step="0.01" value="0.7">
+            </div>
+            <div>
+                <label class="label-style">播放速度 <span id="speedTxt" class="value-text">1.0x</span></label>
+                <input type="range" id="speed" min="0.33" max="3" step="0.05" value="1.0">
+            </div>
+        </div>
+    </div>
+
+    <audio id="audio" src="sound/podcast.mp3"></audio>
+
+    <script>
+        const audio = document.getElementById('audio');
+        const btnPlay = document.getElementById('btnPlay');
+        const seek = document.getElementById('seek');
+        const vol = document.getElementById('vol');
+        const speed = document.getElementById('speed');
+        
+        let audioCtx, analyser, source, dataArray;
+
+        // 初始化音訊解析器
+        function initAudio() {
+            if (audioCtx) return;
+            audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+            analyser = audioCtx.createAnalyser();
+            source = audioCtx.createMediaElementSource(audio);
+            source.connect(analyser);
+            analyser.connect(audioCtx.destination);
+            
+            // 設定分析參數
+            analyser.fftSize = 2048; // 增加細膩度
+            const bufferLength = analyser.frequencyBinCount;
+            dataArray = new Uint8Array(bufferLength);
+            
+            drawWaveform();
+        }
+
+        // 播放暫停切換
+        function toggle() {
+            initAudio();
+            if (audioCtx.state === 'suspended') audioCtx.resume();
+
+            if (audio.paused) {
+                audio.play();
+                btnPlay.innerHTML = "暫停 ⏸";
+            } else {
+                audio.pause();
+                btnPlay.innerHTML = "播放 ▶";
+            }
+        }
+
+        // 格式化時間 mm:ss
+        const fmt = (s) => {
+            if (isNaN(s)) return "00:00";
+            let m = Math.floor(s / 60);
+            s = Math.floor(s % 60);
+            return `${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
+        };
+
+        // 事件監聽
+        btnPlay.onclick = toggle;
+        document.getElementById('btnNext').onclick = () => audio.currentTime += 5;
+        document.getElementById('btnBack').onclick = () => audio.currentTime -= 5;
+
+        audio.ontimeupdate = () => {
+            seek.value = audio.currentTime;
+            document.getElementById('currentTime').innerText = fmt(audio.currentTime);
+        };
+        audio.onloadedmetadata = () => {
+            seek.max = audio.duration;
+            document.getElementById('duration').innerText = fmt(audio.duration);
+        };
+        seek.oninput = () => audio.currentTime = seek.value;
+
+        // 拖曳控制更新
+        vol.oninput = (e) => {
+            audio.volume = e.target.value;
+            document.getElementById('volTxt').innerText = Math.round(e.target.value * 100) + "%";
+        };
+        speed.oninput = (e) => {
+            const val = parseFloat(e.target.value);
+            audio.playbackRate = val;
+            document.getElementById('speedTxt').innerText = val.toFixed(1) + "x";
+        };
+
+        // 鍵盤操控 (空白鍵、方向鍵)
+        window.onkeydown = (e) => {
+            if (e.code === "Space") { e.preventDefault(); toggle(); }
+            if (e.code === "ArrowRight") { audio.currentTime += 5; }
+            if (e.code === "ArrowLeft") { audio.currentTime -= 5; }
+            if (e.code === "ArrowUp") { 
+                e.preventDefault();
+                let v = Math.min(3, audio.playbackRate + 0.1);
+                audio.playbackRate = v; speed.value = v;
+                document.getElementById('speedTxt').innerText = v.toFixed(1) + "x";
+            }
+            if (e.code === "ArrowDown") { 
+                e.preventDefault();
+                let v = Math.max(0.33, audio.playbackRate - 0.1);
+                audio.playbackRate = v; speed.value = v;
+                document.getElementById('speedTxt').innerText = v.toFixed(1) + "x";
+            }
+        };
+
+        // 核心：背景波形繪製 (Waveform)
+        const canvas = document.getElementById('waveformCanvas');
+        const ctx = canvas.getContext('2d');
+
+        function drawWaveform() {
+            requestAnimationFrame(drawWaveform);
+            canvas.width = window.innerWidth;
+            canvas.height = window.innerHeight;
+
+            // 抓取時域數據 (即聲音的波形震幅)
+            analyser.getByteTimeDomainData(dataArray);
+
+            ctx.fillStyle = 'rgba(5, 5, 5, 1)';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            ctx.lineWidth = 3;
+            ctx.strokeStyle = '#39ff14';
+            ctx.beginPath();
+
+            const sliceWidth = canvas.width * 1.0 / dataArray.length;
+            let x = 0;
+
+            for (let i = 0; i < dataArray.length; i++) {
+                const v = dataArray[i] / 128.0;
+                const y = v * canvas.height / 2;
+
+                if (i === 0) {
+                    ctx.moveTo(x, y);
+                } else {
+                    ctx.lineTo(x, y);
+                }
+                x += sliceWidth;
+            }
+
+            ctx.lineTo(canvas.width, canvas.height / 2);
+            ctx.stroke();
+
+            // 增加光暈效果
+            ctx.shadowBlur = 15;
+            ctx.shadowColor = '#39ff14';
+        }
+    </script>
+</body>
+</html>
